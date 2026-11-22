@@ -3,6 +3,16 @@
 Notable changes. Dates are release dates; the format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.9.4 — 2026-11-21
+
+### Added
+
+- **`never`, a third redaction mode.** A `never` column is not there for the
+  agent: `SELECT *` leaves it out, a statement that names it anywhere is
+  refused with the column named, and a write may not set it or find rows by
+  it. On MongoDB the field is removed with `$unset` ahead of the agent's
+  pipeline, and `$unset` is now an allowed read stage.
+
 ## 0.9.3 — 2026-11-20
 
 ### Changed

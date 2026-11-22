@@ -12,8 +12,20 @@ Pipeline = Mapping[str, object] | Sequence[Mapping[str, object]]
 
 #: `$set` (and its older name `$addFields`) computes fields from what the
 #: document already holds; it reads nothing new. Redaction puts its masks in one.
+#: `$unset` only takes fields away; redaction removes a `never` field with it.
 _READ_STAGES = frozenset(
-    {"$match", "$project", "$group", "$sort", "$limit", "$unwind", "$lookup", "$set", "$addFields"}
+    {
+        "$match",
+        "$project",
+        "$group",
+        "$sort",
+        "$limit",
+        "$unwind",
+        "$lookup",
+        "$set",
+        "$addFields",
+        "$unset",
+    }
 )
 _WRITE_STAGES = frozenset({"$out", "$merge"})
 _MERGE_WHEN_MATCHED = frozenset({"merge", "replace"})

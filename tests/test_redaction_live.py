@@ -376,3 +376,69 @@ async def test_on_mysql_too() -> None:
     copied = await write(f"UPDATE {schema}.people SET plan = email WHERE id = 1")
     assert upgraded.rows_affected == 2, upgraded.failure
     assert copied.status is RunStatus.POLICY_REJECTED
+
+
+# ------------------------------------------------------------------ never
+
+
+def _never(schema: str) -> Redaction:
+    """Email hashed as before; salary not there at all."""
+    return Redaction(
+        {f"{schema}.people.email": "hash", f"{schema}.people.salary": "never"}, key=KEY
+    )
+
+
+async def test_a_never_column_is_not_there_for_the_agent() -> None:
+    db = await _pg()
+    query = db.query(schemas=["redact_demo"], redaction=_never("redact_demo"))
+    write = db.write(
+        destinations=["redact_demo.*"], sources=["redact_demo.*"], redaction=_never("redact_demo")
+    )
+
+    everything = await query("SELECT * FROM redact_demo.people ORDER BY id")
+    joined = await query(
+        "SELECT p.*, o.total FROM redact_demo.people p "
+        "JOIN redact_demo.orders o ON o.person_id = p.id"
+    )
+    refused = [
+        await query(sql)
+        for sql in [
+            "SELECT salary FROM redact_demo.people",
+            "SELECT id FROM redact_demo.people WHERE salary > 100000",
+            "SELECT avg(salary) FROM redact_demo.people",
+            "SELECT s FROM (SELECT salary AS s FROM redact_demo.people) t",
+            "SELECT id FROM redact_demo.people ORDER BY salary DESC LIMIT 1",
+        ]
+    ]
+    writes = [
+        await write(sql)
+        for sql in [
+            "UPDATE redact_demo.people SET salary = 1 WHERE id = 1",
+            "UPDATE redact_demo.people SET plan = 'x' WHERE salary > 100000",
+            "DELETE FROM redact_demo.people WHERE salary < 90000",
+        ]
+    ]
+
+    rows = _rows(everything)
+    assert everything.columns == ("id", "email", "plan"), everything.columns
+    assert all(TOKEN.match(str(row["email"])) for row in rows)
+    assert "salary" not in _rows(joined)[0]
+    for run in refused + writes:
+        assert run.status is RunStatus.POLICY_REJECTED, (run.status, run.failure)
+        assert run.failure is not None and "never readable" in run.failure.message
+    for run in [everything, joined, *refused, *writes]:
+        assert _leaks(run) == []
+
+
+async def test_a_never_column_on_mysql_too() -> None:
+    db = await _mysql()
+    schema = str(db._default_schema())
+    query = db.query(schemas=[schema], redaction=_never(schema))
+
+    everything = await query("SELECT * FROM people ORDER BY id")
+    named = await query("SELECT max(salary) FROM people")
+
+    assert everything.columns == ("id", "email", "plan"), everything.columns
+    assert named.status is RunStatus.POLICY_REJECTED
+    assert named.failure is not None and "never readable" in named.failure.message
+    assert _leaks(everything) == [] and _leaks(named) == []

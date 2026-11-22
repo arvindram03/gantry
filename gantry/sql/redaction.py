@@ -6,6 +6,9 @@ is masked:
 
 - `hide`: the column reads as `[redacted]` where it is returned, and as NULL
   wherever else the statement uses it.
+- `never`: the column is not there for the agent. `*` leaves it out, a
+  statement that names it is refused, and a write may not set it or find rows
+  by it. For what nobody needs, even masked: secrets, salaries.
 - `hash`: the column reads as a stable token, `h_` and 16 hex digits, keyed
   with a secret the agent never sees. The same value gives the same token, so
   joins, `count(DISTINCT ...)` and grouping by person still work; the value
@@ -71,6 +74,8 @@ _KEY = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
 class RedactionMode(StrEnum):
     HIDE = "hide"
     HASH = "hash"
+    #: Not there at all: left out of `*`, refused by name, never written or filtered on.
+    NEVER = "never"
 
 
 class RedactionError(ValueError):
@@ -164,16 +169,21 @@ def rewrite(
         for table in tables
         for column in table.columns
     }
+    named = _never_named(tree, tables, redaction)
     try:
         qualified = qualify(
             tree,
-            schema=_schema_of(tables),
+            schema=_schema_of(tables, redaction),
             db=default_schema,
             dialect=read,
             validate_qualify_columns=True,
             quote_identifiers=False,
         )
     except Exception as error:
+        if named:
+            raise RedactionError(
+                f"{named} is never readable on this connection; leave it out"
+            ) from error
         raise RedactionError(
             f"the statement's columns could not be resolved: {_short(error)}"
         ) from error
@@ -194,6 +204,11 @@ def rewrite(
             mode = redaction.mode_for(table[0], source.name, column.name)
             if mode is None:
                 continue
+            if mode is RedactionMode.NEVER:
+                raise RedactionError(
+                    f"{table[0]}.{source.name}.{column.name} is never readable on this "
+                    "connection; leave it out"
+                )
             masked[f"{table[0]}.{source.name}.{column.name}"] = None
             kind = types.get((table[0].lower(), source.name.lower(), column.name.lower()))
             replacements.append((column, _mask(column, mode, read, redaction.key, kind)))
@@ -440,9 +455,14 @@ def rewrite_write(
     masked: dict[str, None] = {}
     replacements: list[tuple[exp.Column, exp.Expression]] = []
     for column in list(qualified.find_all(exp.Column)):
+        owner = in_scope.get(id(column)) or _resolve_top(column, top)
+        if owner is not None and redaction.mode_for(*owner, column.name) is RedactionMode.NEVER:
+            raise RedactionError(
+                f"{owner[0]}.{owner[1]}.{column.name} is never readable on this connection; "
+                "a write may not set it or find rows by it"
+            )
         if id(column) in targets:
             continue
-        owner = in_scope.get(id(column)) or _resolve_top(column, top)
         if owner is None:
             continue  # a CTE's or derived table's column: masked at its source above
         schema, table = owner
@@ -668,13 +688,33 @@ def _table_of(
     return found
 
 
-def _schema_of(tables: Sequence[Table]) -> dict[str, object]:
+def _schema_of(tables: Sequence[Table], redaction: Redaction | None = None) -> dict[str, object]:
+    """The tables as the resolver sees them, without any column marked `never`."""
     shaped: dict[str, Any] = {}
     for table in tables:
         shaped.setdefault(table.schema or "", {})[table.name] = {
-            column.name: "TEXT" for column in table.columns
+            column.name: "TEXT"
+            for column in table.columns
+            if redaction is None
+            or redaction.mode_for(table.schema, table.name, column.name) is not RedactionMode.NEVER
         }
     return shaped
+
+
+def _never_named(tree: exp.Expression, tables: Sequence[Table], redaction: Redaction) -> str | None:
+    """A `never` column the statement names, if it names one: said as it is, not as unresolved."""
+    never = {
+        column.name.lower(): f"{table.schema or ''}.{table.name}.{column.name}".lstrip(".")
+        for table in tables
+        for column in table.columns
+        if redaction.mode_for(table.schema, table.name, column.name) is RedactionMode.NEVER
+    }
+    if not never:
+        return None
+    for column in tree.find_all(exp.Column):
+        if column.name.lower() in never:
+            return never[column.name.lower()]
+    return None
 
 
 def _short(error: Exception) -> str:

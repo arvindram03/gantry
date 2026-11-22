@@ -78,7 +78,11 @@ def _masking_stages(
     stages: list[dict[str, object]] = []
     for path, mode in fields_for(collection, database, redaction).items():
         parts = path.split(".")
-        stages.append({"$set": {parts[0]: _nested(parts, 1, mode, redaction.key)}})
+        if mode is RedactionMode.NEVER:
+            # Not masked but taken away: no stage after this one can see it.
+            stages.append({"$unset": path})
+        else:
+            stages.append({"$set": {parts[0]: _nested(parts, 1, mode, redaction.key)}})
         masked[f"{database or ''}.{collection}.{path}"] = None
     return stages
 

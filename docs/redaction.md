@@ -12,7 +12,7 @@ redaction = Redaction(
     {
         "public.users.email": "hash",  # a stable token: h_3f9a0c...
         "*.*.phone": "hide",  # [redacted]
-        "hr.staff.salary": "hide",
+        "hr.staff.salary": "never",  # not there at all
     },
     key=os.environ["REDACTION_KEY"],  # 16 to 128 letters, digits, - or _
 )
@@ -24,12 +24,20 @@ build = db.materialize(sources=["public.*"], destinations=["scratch.*"], redacti
 
 Install the parser it needs with `pip install 'data-gantry[redaction]'`.
 
-## The two modes
+## The three modes
 
 | Mode | The agent sees | Still works |
 |---|---|---|
-| `hide` | `[redacted]` where it is returned; NULL inside the statement | nothing on that column |
 | `hash` | `h_` and 16 hex digits, keyed with `key` | joins, `count(DISTINCT ...)`, `GROUP BY` |
+| `hide` | `[redacted]` where it is returned; NULL inside the statement | nothing on that column |
+| `never` | nothing: `*` leaves the column out, and naming it is refused | nothing on that column |
+
+`never` is for what nobody needs even masked: secrets, salaries, free text
+customers typed. The column is left out of the schema each statement is
+resolved against, so `SELECT *` returns every other column, and a statement
+that names it (in SELECT, WHERE, ORDER BY or a subquery) is refused, saying
+which column. A write may not set it or find rows by it. On MongoDB the field
+is removed with `$unset` before the agent's pipeline runs.
 
 A token is HMAC-SHA256 of the value under `key`, its first 16 hex digits,
 computed in the database with its own SHA-256 so nothing has to be installed.
@@ -99,7 +107,7 @@ query = db.query(collections=["customers", "orders"], redaction=redaction)
 ```
 
 Nothing is parsed. The engine puts its own `$set` in front of the agent's
-pipeline, replacing each redacted field with its mask, so every stage the
+pipeline (or `$unset`, for a `never` field), replacing each redacted field with its mask, so every stage the
 agent wrote (`$match`, `$group`, `$project`, `$$ROOT`) sees only the mask. A
 `$lookup` into a collection with redacted fields gets the same `$set` at the
 head of its own pipeline. A null or missing field stays so, and a nested field

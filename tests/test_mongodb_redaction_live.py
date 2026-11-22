@@ -177,3 +177,37 @@ def test_a_field_must_be_named_exactly() -> None:
     assert fields_for("customers", "shop", Redaction({"*.customers.address.street": "hide"})) == {
         "address.street": "hide"
     }
+
+
+async def test_a_never_field_is_not_there_for_the_agent() -> None:
+    db = await _db()
+    never = Redaction(
+        {
+            f"{DATABASE}.customers.email": "hash",
+            f"{DATABASE}.customers.phone": "never",
+            f"{DATABASE}.customers.address.street": "never",
+        },
+        key=KEY,
+    )
+    query = db.query(collections=["customers", "orders"], redaction=never)
+
+    every = _documents(await query("customers", [{"$sort": {"_id": 1}}]))
+    matched = _documents(await query("customers", [{"$match": {"phone": {"$exists": True}}}]))
+    joined = await query(
+        "orders",
+        [
+            {
+                "$lookup": {
+                    "from": "customers",
+                    "localField": "customer",
+                    "foreignField": "_id",
+                    "as": "who",
+                }
+            }
+        ],
+    )
+
+    assert all("phone" not in document for document in every)
+    assert every[0]["address"] == {}, "the field goes, its parent stays"
+    assert matched == [], "a field that is not there matches nothing"
+    assert joined.status is RunStatus.ACCEPTED and _leaks(joined) == []

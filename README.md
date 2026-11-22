@@ -289,7 +289,8 @@ by its mask wherever it is used. So `WHERE email LIKE 'a%'`, `ORDER BY salary`,
 `length(email)` and a failed `email::int` all act on the mask, never the value. A statement
 the rewrite cannot trace is refused: a whole-row reference, a table the connection does
 not list, a function the parser does not model. `hash` returns a stable keyed token that
-still joins and counts, and a write can find rows by it. MongoDB pipelines get the same
+still joins and counts, and a write can find rows by it. `never` takes the column away
+altogether: `*` leaves it out and naming it is refused. MongoDB pipelines get the same
 masks, put in front of the agent's stages. The
 [tests](https://github.com/arvindram03/gantry/blob/main/tests/test_redaction_live.py) try
 each of these against real PostgreSQL and MySQL. [Redaction](https://arvindram03.github.io/gantry/redaction/)
